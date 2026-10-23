@@ -3,9 +3,12 @@
 
 #include <linux/acpi.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
 #include <media/v4l2-ctrls.h>
@@ -57,6 +60,10 @@
 /* Flip Control */
 #define IMX355_REG_ORIENTATION		0x0101
 
+/* Readable pixel array, matching the 3280x2464 full resolution mode */
+#define IMX355_PIXEL_ARRAY_WIDTH	3280U
+#define IMX355_PIXEL_ARRAY_HEIGHT	2464U
+
 /* default link frequency and external clock */
 #define IMX355_LINK_FREQ_DEFAULT	360000000LL
 #define IMX355_EXT_CLK			19200000
@@ -97,9 +104,17 @@ struct imx355_hwcfg {
 	unsigned long link_freq_bitmap;
 };
 
+static const char * const imx355_supply_names[] = {
+	"dovdd",	/* Digital I/O power */
+	"avdd",		/* Analog power */
+	"dvdd",		/* Digital core power */
+};
+
 struct imx355 {
 	struct device *dev;
 	struct clk *clk;
+	struct gpio_desc *reset_gpio;
+	struct regulator_bulk_data supplies[ARRAY_SIZE(imx355_supply_names)];
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
@@ -1327,6 +1342,71 @@ static int imx355_get_pad_format(struct v4l2_subdev *sd,
 	return ret;
 }
 
+/* Derive the analogue crop of a mode from its X/Y address registers */
+static void imx355_mode_crop(const struct imx355_mode *mode,
+			     struct v4l2_rect *crop)
+{
+	u16 xs = 0, ys = 0, xe = IMX355_PIXEL_ARRAY_WIDTH - 1;
+	u16 ye = IMX355_PIXEL_ARRAY_HEIGHT - 1;
+	u32 i;
+
+	for (i = 0; i < mode->reg_list.num_of_regs; i++) {
+		const struct imx355_reg *reg = &mode->reg_list.regs[i];
+
+		switch (reg->address) {
+		case 0x0344: xs = (xs & 0xff) | reg->val << 8; break;
+		case 0x0345: xs = (xs & 0xff00) | reg->val; break;
+		case 0x0346: ys = (ys & 0xff) | reg->val << 8; break;
+		case 0x0347: ys = (ys & 0xff00) | reg->val; break;
+		case 0x0348: xe = (xe & 0xff) | reg->val << 8; break;
+		case 0x0349: xe = (xe & 0xff00) | reg->val; break;
+		case 0x034a: ye = (ye & 0xff) | reg->val << 8; break;
+		case 0x034b: ye = (ye & 0xff00) | reg->val; break;
+		}
+	}
+
+	crop->left = xs;
+	crop->top = ys;
+	crop->width = xe - xs + 1;
+	crop->height = ye - ys + 1;
+}
+
+static int imx355_get_selection(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *sd_state,
+				struct v4l2_subdev_selection *sel)
+{
+	struct imx355 *imx355 = to_imx355(sd);
+	const struct imx355_mode *mode = imx355->cur_mode;
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+		mutex_lock(&imx355->mutex);
+		if (sel->which == V4L2_SUBDEV_FORMAT_TRY) {
+			const struct v4l2_mbus_framefmt *fmt =
+				v4l2_subdev_state_get_format(sd_state, sel->pad);
+
+			mode = v4l2_find_nearest_size(supported_modes,
+						      ARRAY_SIZE(supported_modes),
+						      width, height,
+						      fmt->width, fmt->height);
+		}
+		imx355_mode_crop(mode, &sel->r);
+		mutex_unlock(&imx355->mutex);
+		return 0;
+
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = IMX355_PIXEL_ARRAY_WIDTH;
+		sel->r.height = IMX355_PIXEL_ARRAY_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static int
 imx355_set_pad_format(struct v4l2_subdev *sd,
 		      struct v4l2_subdev_state *sd_state,
@@ -1482,6 +1562,53 @@ static int imx355_identify_module(struct imx355 *imx355)
 			IMX355_CHIP_ID, val);
 		return -EIO;
 	}
+
+	dev_dbg(imx355->dev, "chip id %#x\n", val);
+	return 0;
+}
+
+/*
+ * On ACPI platforms the sensor is powered by the firmware. On DT platforms
+ * the supplies, reset line and external clock are controlled here.
+ */
+static int imx355_power_on(struct device *dev)
+{
+	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+	struct imx355 *imx355 = to_imx355(sd);
+	int ret;
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(imx355->supplies),
+				    imx355->supplies);
+	if (ret) {
+		dev_err(dev, "failed to enable regulators: %d\n", ret);
+		return ret;
+	}
+
+	ret = clk_prepare_enable(imx355->clk);
+	if (ret) {
+		dev_err(dev, "failed to enable clock: %d\n", ret);
+		regulator_bulk_disable(ARRAY_SIZE(imx355->supplies),
+				       imx355->supplies);
+		return ret;
+	}
+
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(imx355->reset_gpio, 0);
+	/* T6 + T7: XCLR rising to first I2C access */
+	usleep_range(10000, 11000);
+
+	return 0;
+}
+
+static int imx355_power_off(struct device *dev)
+{
+	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+	struct imx355 *imx355 = to_imx355(sd);
+
+	gpiod_set_value_cansleep(imx355->reset_gpio, 1);
+	clk_disable_unprepare(imx355->clk);
+	regulator_bulk_disable(ARRAY_SIZE(imx355->supplies), imx355->supplies);
+
 	return 0;
 }
 
@@ -1499,6 +1626,7 @@ static const struct v4l2_subdev_pad_ops imx355_pad_ops = {
 	.get_fmt = imx355_get_pad_format,
 	.set_fmt = imx355_set_pad_format,
 	.enum_frame_size = imx355_enum_frame_size,
+	.get_selection = imx355_get_selection,
 };
 
 static const struct v4l2_subdev_ops imx355_subdev_ops = {
@@ -1689,21 +1817,41 @@ static int imx355_probe(struct i2c_client *client)
 				     "external clock %lu is not supported\n",
 				     freq);
 
+	imx355->reset_gpio = devm_gpiod_get_optional(imx355->dev, "reset",
+						     GPIOD_OUT_HIGH);
+	if (IS_ERR(imx355->reset_gpio))
+		return dev_err_probe(imx355->dev, PTR_ERR(imx355->reset_gpio),
+				     "failed to get reset gpio\n");
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(imx355_supply_names); i++)
+		imx355->supplies[i].supply = imx355_supply_names[i];
+
+	ret = devm_regulator_bulk_get(imx355->dev,
+				      ARRAY_SIZE(imx355->supplies),
+				      imx355->supplies);
+	if (ret)
+		return dev_err_probe(imx355->dev, ret,
+				     "failed to get regulators\n");
+
 	/* Initialize subdev */
 	v4l2_i2c_subdev_init(&imx355->sd, client, &imx355_subdev_ops);
+
+	ret = imx355_power_on(imx355->dev);
+	if (ret)
+		goto error_probe;
 
 	/* Check module identity */
 	ret = imx355_identify_module(imx355);
 	if (ret) {
 		dev_err(imx355->dev, "failed to find sensor: %d", ret);
-		goto error_probe;
+		goto error_power_off;
 	}
 
 	imx355->hwcfg = imx355_get_hwcfg(imx355->dev);
 	if (!imx355->hwcfg) {
 		dev_err(imx355->dev, "failed to get hwcfg");
 		ret = -ENODEV;
-		goto error_probe;
+		goto error_power_off;
 	}
 
 	/* Set default mode to max resolution */
@@ -1712,7 +1860,7 @@ static int imx355_probe(struct i2c_client *client)
 	ret = imx355_init_controls(imx355);
 	if (ret) {
 		dev_err(imx355->dev, "failed to init controls: %d", ret);
-		goto error_probe;
+		goto error_power_off;
 	}
 
 	/* Initialize subdev */
@@ -1753,6 +1901,9 @@ error_media_entity_runtime_pm:
 error_handler_free:
 	v4l2_ctrl_handler_free(imx355->sd.ctrl_handler);
 
+error_power_off:
+	imx355_power_off(imx355->dev);
+
 error_probe:
 	mutex_destroy(&imx355->mutex);
 
@@ -1769,10 +1920,21 @@ static void imx355_remove(struct i2c_client *client)
 	v4l2_ctrl_handler_free(sd->ctrl_handler);
 
 	pm_runtime_disable(imx355->dev);
+	if (!pm_runtime_status_suspended(imx355->dev))
+		imx355_power_off(imx355->dev);
 	pm_runtime_set_suspended(imx355->dev);
 
 	mutex_destroy(&imx355->mutex);
 }
+
+static DEFINE_RUNTIME_DEV_PM_OPS(imx355_pm_ops, imx355_power_off,
+				 imx355_power_on, NULL);
+
+static const struct of_device_id imx355_of_match[] = {
+	{ .compatible = "sony,imx355" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, imx355_of_match);
 
 static const struct acpi_device_id imx355_acpi_ids[] __maybe_unused = {
 	{ "SONY355A" },
@@ -1784,6 +1946,8 @@ static struct i2c_driver imx355_i2c_driver = {
 	.driver = {
 		.name = "imx355",
 		.acpi_match_table = ACPI_PTR(imx355_acpi_ids),
+		.of_match_table = imx355_of_match,
+		.pm = pm_ptr(&imx355_pm_ops),
 	},
 	.probe = imx355_probe,
 	.remove = imx355_remove,
