@@ -50,27 +50,14 @@
 			stride = <(1080 * 4)>;
 			format = "a8r8g8b8";
 			/*
-			 * That's (going to be) a lot of clocks, but it's
-			 * necessary due to unused clk cleanup & no panel
-			 * driver yet.
+			 * Bootloader framebuffer for the console until msm
+			 * DRM takes over; keep the display AXI clocks on.
 			 */
 			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
 				 <&gcc GCC_DISP_SF_AXI_CLK>;
 		};
 	};
 
-	/*
-	gpio_i2c4: gpio-i2c {
-		compatible = "i2c-gpio";
-		sda-gpios = <&tlmm 20 (GPIO_ACTIVE_HIGH|GPIO_OPEN_DRAIN)>;
-		scl-gpios = <&tlmm 21 (GPIO_ACTIVE_HIGH|GPIO_OPEN_DRAIN)>;
-		//#address-cells = <1>;
-		//#size-cells = <0>;
-
-		pinctrl-names = "default";
-		pinctrl-0 = <&qup_i2c4_default>, <&tp_enable_2v8>;
-	};
-	*/
 
 	gpio-keys {
 		compatible = "gpio-keys";
@@ -357,31 +344,7 @@
 		regulator-boot-on;
 	};
 
-	touch_avddsource_vreg: touch_avddsource_vreg {
-		compatible = "regulator-fixed";
-		regulator-name = "touch_avddsource_vreg";
-		/*startup-delay-us = <4000>;*/
-		enable-active-high;
-		gpio = <&tlmm 132 0>;
-	};
 
-	panel_backlight: backlight {
-		compatible = "pwm-backlight";
-
-		pwms = <&pm8350c_pwm 0 1000000>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&lcd_backlight_ctrl>;
-
-		brightness-levels = <0 4 8 16 32 64 128 255>;
-		default-brightness-level = <6>;
-
-		/*
-		 * The OLED panel has no PWM backlight; brightness is set over
-		 * DCS by the panel driver. Keep this disabled so userspace does
-		 * not pick a backlight device that controls nothing.
-		 */
-		status = "disabled";
-	};
 
 };
 
@@ -779,12 +742,6 @@
 	status = "disabled";
 };
 
-&i2c4 {
-	clock-frequency = <400000>;
-	status = "okay";
-
-	/* Touchscreens: Syna TCM oncell or Samsung s6sy761 */
-};
 
 &i2c8 {
 	clock-frequency = <400000>;
@@ -1061,19 +1018,8 @@
 	};
 };
 
-&pm8350c_pwm {
-	status = "okay";
-};
 
 &pm8350_gpios {
-	lcd_backlight_ctrl: lcd-backlight-ctrl {
-		pins = "gpio9";
-		function = "pwm";
-		output-enable;
-		bias-disable;
-		power-source = <1>;
-		qcom,drive-strength = <2>;
-	};
 
 	gpio1_adc_default: gpio1-adc-default-state {
 		pins = "gpio1";
@@ -1354,12 +1300,6 @@
 	linux,code = <KEY_VOLUMEDOWN>;
 	status = "okay";
 };
-/*
-&qup_i2c4_default {
-	function = "gpio";
-	bias-disable;
-};
-*/
 &qupv3_id_0 {
 	status = "okay";
 };
@@ -1465,10 +1405,8 @@
 		pinctrl-names = "pmx_ts_active", "pmx_ts_suspend";
 		pinctrl-0 = <&mi_ts_active>;
 		pinctrl-1 = <&ts_int_suspend &ts_reset_suspend>;
-		/* stock: avdd-supply = <&L7C> (touch_avddsource_vreg is unused in stock) */
 		avdd-supply = <&pm8350c_l7>;
 		vdd-supply = <&pm8350c_l2>;
-		//panel = <&dsi_k3s_42_02_0a_dsc_cmd &dsi_k3s_42_02_0b_dsc_cmd>;
 		fts,config-array-size = <1>;
 		fts,pwr-reg-name = "avdd";
 		fts,bus-reg-name = "vdd";
@@ -1483,14 +1421,6 @@
 		fts,y-max = <24000>;
 		spi-max-frequency = <7000000>;
 		fts,default-fw-name = "st_fts_k3s.ftb";
-		/*
-		fts,touch-up-threshold-min = <40>;
-		fts,touch-up-threshold-max = <120>;
-		fts,touch-up-threshold-def = <80>;
-		fts,touch-tolerance-min = <5>;
-		fts,touch-tolerance-max = <35>;
-		fts,touch-tolerance-def = <25>;
-		*/
 		fts,non-curved-display = <1>;
 		fts,support-super-resolution = <1>;
 		fts,touch-follow-performance-def = <3>;
@@ -1859,67 +1789,12 @@
 		bias-pull-up;
 	};
 
-	pcie1_default_state: pcie1-default-state {
-		perst-pins {
-			pins = "gpio97";
-			function = "gpio";
-			drive-strength = <2>;
-			bias-pull-down;
-		};
 
-		clkreq-pins {
-			pins = "gpio98";
-			function = "pcie1_clkreqn";
-			drive-strength = <2>;
-			bias-pull-up;
-		};
 
-		wake-pins {
-			pins = "gpio99";
-			function = "gpio";
-			drive-strength = <2>;
-			bias-pull-up;
-		};
-	};
 
-	/* XXX: Is this correct? */
-	pcie1_sleep_state: pcie1-sleep-state {
-		pins = "gpio98";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-pull-up;
-	};
 
-	/* Modem-related pin common on both devices */
-	rf_cable_ant0_active: rf-cable-ant0-active-state {
-		pins = "gpio165";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-pull-up;
-	};
 
-	tp_rst_active: tp-rst-active-state {
-		pins = "gpio22";
-		function = "gpio";
-		drive-strength = <8>;
-		bias-pull-up;
-	};
 
-	/* tp_rst_suspend pinctrl is different per device, don't specify here */
-
-	tp_irq_active: tp-irq-active-state {
-		pins = "gpio23";
-		function = "gpio";
-		drive-strength = <8>;
-		bias-disable;
-	};
-
-	tp_irq_suspend: tp-irq-suspend-state {
-		pins = "gpio23";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-pull-down;
-	};
 
 	qup_spi11_default: qup-spi11-default-state {
 		pins = "gpio48", "gpio49", "gpio50", "gpio51";
