@@ -1891,6 +1891,7 @@
 
 &usb_1_dwc3 {
 	dr_mode = "otg";
+	usb-role-switch;
 	maximum-speed = "high-speed";
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
