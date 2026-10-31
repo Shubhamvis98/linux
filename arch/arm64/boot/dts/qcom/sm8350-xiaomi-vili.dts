@@ -349,7 +349,7 @@
 };
 
 &adsp {
-	firmware-name = "qcom/sm8350/xiaomi/vili/adsp.mbn";
+	firmware-name = "qcom/sm8350/vili/adsp.mbn";
 	status = "okay";
 };
 
@@ -718,7 +718,7 @@
 };
 
 &cdsp {
-	firmware-name = "qcom/sm8350/xiaomi/vili/cdsp.mbn";
+	firmware-name = "qcom/sm8350/vili/cdsp.mbn";
 	status = "okay";
 };
 
@@ -730,7 +730,7 @@
 	status = "okay";
 
 	zap-shader {
-		firmware-name = "qcom/sm8350/xiaomi/vili/a660_zap.mbn";
+		firmware-name = "qcom/sm8350/vili/a660_zap.mbn";
 	};
 };
 
@@ -900,7 +900,7 @@
 &ipa {
 	qcom,gsi-loader = "self";
 	memory-region = <&pil_ipa_fw_mem>;
-	firmware-name = "qcom/sm8350/xiaomi/vili/ipa_fws.mbn";
+	firmware-name = "qcom/sm8350/vili/ipa_fws.mbn";
 	status = "okay";
 };
 
@@ -967,7 +967,7 @@
 };
 
 &mpss {
-	firmware-name = "qcom/sm8350/xiaomi/vili/modem.mbn";
+	firmware-name = "qcom/sm8350/vili/modem.mbn";
 	status = "okay";
 };
 
@@ -1387,7 +1387,7 @@
 };
 
 &slpi {
-	firmware-name = "qcom/sm8350/xiaomi/vili/slpi.mbn";
+	firmware-name = "qcom/sm8350/vili/slpi.mbn";
 	status = "okay";
 };
 
@@ -1420,7 +1420,7 @@
 		fts,x-max = <10800>;
 		fts,y-max = <24000>;
 		spi-max-frequency = <7000000>;
-		fts,default-fw-name = "st_fts_k3s.ftb";
+		fts,default-fw-name = "qcom/sm8350/vili/st_fts_k3s.ftb";
 		fts,non-curved-display = <1>;
 		fts,support-super-resolution = <1>;
 		fts,touch-follow-performance-def = <3>;
@@ -1488,8 +1488,8 @@
 		fts,cfg_0 {
 			fts,tp-vendor = <0x38>;
 			fts,tp-color = <0x32>;
-			fts,fw-name = "st_fts_k3s.ftb";
-			fts,limit-name = "stm_fts_production_limits.csv";
+			fts,fw-name = "qcom/sm8350/vili/st_fts_k3s.ftb";
+			fts,limit-name = "qcom/sm8350/vili/stm_fts_production_limits.csv";
 		};
 	};
 };
